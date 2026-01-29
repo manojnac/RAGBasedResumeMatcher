@@ -1,0 +1,252 @@
+═══════════════════════════════════════════════════════════════════════════════
+                    RESUME-JD MATCHER SYSTEM ARCHITECTURE
+                           (RAG-Based Matching)
+═══════════════════════════════════════════════════════════════════════════════
+
+┌─────────────────────────────────────────────────────────────────────────────┐
+│                              INPUT LAYER                                     │
+├─────────────────────────────────────────────────────────────────────────────┤
+│                                                                               │
+│  ┌──────────────────────┐              ┌──────────────────────┐              │
+│  │   Job Description    │              │      Resume Text     │              │
+│  │      (Raw JD)        │              │    (Raw Resume)      │              │
+│  └──────────┬───────────┘              └──────────┬───────────┘              │
+│             │                                      │                          │
+└─────────────┼──────────────────────────────────────┼──────────────────────────┘
+              │                                      │
+              ▼                                      ▼
+┌─────────────────────────────────────────────────────────────────────────────┐
+│                         PHASE 1: INGESTION                                   │
+├─────────────────────────────────────────────────────────────────────────────┤
+│                                                                               │
+│  ┌──────────────────────────────────────────────────────────────────────┐   │
+│  │                      JDChunker (Semantic)                            │   │
+│  │  ─────────────────────────────────────────────────────────────────   │   │
+│  │  • Identify section headers (skills, qualifications, etc.)          │   │
+│  │  • Split by semantic boundaries (not fixed size)                    │   │
+│  │  • Create Chunk objects with metadata                              │   │
+│  │                                                                      │   │
+│  └──────────────────────┬───────────────────────────────────────────────┘   │
+│                         │                                                    │
+│                         ▼                                                    │
+│  ┌──────────────────────────────────────────────────────────────────────┐   │
+│  │              EmbeddingEngine (SentenceTransformers)                  │   │
+│  │  ─────────────────────────────────────────────────────────────────   │   │
+│  │  • Model: all-MiniLM-L6-v2 (384-dim semantic embeddings)            │   │
+│  │  • Cache: Local hf_cache folder                                     │   │
+│  │  • Converts each chunk text → vector representation                 │   │
+│  │  • Captures semantic meaning (Python ≈ Python dev)                 │   │
+│  │                                                                      │   │
+│  └──────────────────────┬───────────────────────────────────────────────┘   │
+│                         │                                                    │
+│                         ▼                                                    │
+│  ┌──────────────────────────────────────────────────────────────────────┐   │
+│  │           VectorDatabase (FAISS - Fast Similarity Search)            │   │
+│  │  ─────────────────────────────────────────────────────────────────   │   │
+│  │  • Indexes embeddings in FAISS vector store (L2 distance)           │   │
+│  │  • Stores chunk metadata for later retrieval                        │   │
+│  │  • ~O(1) lookup time for similarity search                          │   │
+│  │                                                                      │   │
+│  └──────────────────────┬───────────────────────────────────────────────┘   │
+│                         │                                                    │
+│                   [JD Indexed & Ready]                                       │
+│                                                                               │
+└─────────────────────────────────────────────────────────────────────────────┘
+                              │
+                              │ (Indexed JD)
+                              ▼
+┌─────────────────────────────────────────────────────────────────────────────┐
+│                      PHASE 2: RETRIEVAL & MATCHING                           │
+├─────────────────────────────────────────────────────────────────────────────┤
+│                                                                               │
+│  ┌──────────────────────────────────────────────────────────────────────┐   │
+│  │              ResumeParser (Structural Extraction)                    │   │
+│  │  ─────────────────────────────────────────────────────────────────   │   │
+│  │  • Parse resume sections:                                           │   │
+│  │    - Skills, Experience, Education, Projects, Summary              │   │
+│  │                                                                      │   │
+│  └──────────────────────┬───────────────────────────────────────────────┘   │
+│                         │                                                    │
+│              [6 Resume Sections Extracted]                                   │
+│                         │                                                    │
+│         ┌───────────────┼───────────────┐                                    │
+│         ▼               ▼               ▼                                    │
+│  ┌────────────┐  ┌────────────┐  ┌────────────┐                            │
+│  │  Skills    │  │ Experience │  │ Education  │  ... (for each section)   │
+│  └──────┬─────┘  └──────┬─────┘  └──────┬─────┘                            │
+│         │                │                │                                 │
+│         └────────────────┼────────────────┘                                 │
+│                          │                                                  │
+│                          ▼                                                  │
+│  ┌──────────────────────────────────────────────────────────────────────┐   │
+│  │            EmbeddingEngine (Embed Resume Sections)                   │   │
+│  │  ─────────────────────────────────────────────────────────────────   │   │
+│  │  • Convert each section to vector using same model                  │   │
+│  │  • Ensures compatibility with indexed JD chunks                     │   │
+│  │                                                                      │   │
+│  └──────────────────────┬───────────────────────────────────────────────┘   │
+│                         │                                                    │
+│              [6 Query Vectors - One Per Section]                             │
+│                         │                                                    │
+│         ┌───────────────┼───────────────┐                                    │
+│         ▼               ▼               ▼                                    │
+│  ┌──────────────────────────────────────────────────────────────────────┐   │
+│  │    VectorDatabase.search() - Top-K Similarity Search                 │   │
+│  │  ─────────────────────────────────────────────────────────────────   │   │
+│  │  • For each section query:                                          │   │
+│  │    - Find 3 most similar JD chunks in vector space                  │   │
+│  │    - Calculate similarity scores (cosine/L2)                        │   │
+│  │    - Return RetrievalResult objects                                 │   │
+│  │                                                                      │   │
+│  └──────────────────────┬───────────────────────────────────────────────┘   │
+│                         │                                                    │
+│           [18 Retrieved Chunks: 3 per resume section]                        │
+│                    section_matches Dictionary                                │
+│                         │                                                    │
+└─────────────────────────┼──────────────────────────────────────────────────┘
+                          │
+                          ▼
+┌─────────────────────────────────────────────────────────────────────────────┐
+│                    PHASE 3: GENERATION & ANALYSIS                            │
+├─────────────────────────────────────────────────────────────────────────────┤
+│                                                                               │
+│  ┌──────────────────────────────────────────────────────────────────────┐   │
+│  │        Skill Extraction & Matching (Rule-Based Analysis)             │   │
+│  │  ─────────────────────────────────────────────────────────────────   │   │
+│  │  • Extract keywords from resume (NLP)                               │   │
+│  │  • Extract keywords from JD chunks                                  │   │
+│  │  • Calculate:                                                        │   │
+│  │    - matched_skills: Resume skills in JD                           │   │
+│  │    - missing_skills: JD skills not in resume                       │   │
+│  │    - overall_score: (matched / total) * 100                        │   │
+│  │                                                                      │   │
+│  └──────────────────────┬───────────────────────────────────────────────┘   │
+│                         │                                                    │
+│              [Quantitative Match Data]                                       │
+│                         │                                                    │
+│         ┌───────────────┼───────────────────────────────────┐                │
+│         │               │                                   │                │
+│         ▼               ▼                                   ▼                │
+│  ┌─────────────┐ ┌──────────────┐               ┌──────────────────┐        │
+│  │   Matched   │ │    Missing   │               │   Overall Score  │        │
+│  │   Skills    │ │   Skills     │               │    (0-100)       │        │
+│  └─────────────┘ └──────────────┘               └──────────────────┘        │
+│                         │                                                    │
+│         ┌───────────────┴───────────────────────────────────┐                │
+│         │                                                   │                │
+│         ▼                                                   ▼                │
+│  ┌──────────────────────────────────────────────────────────────────────┐   │
+│  │              LLM Explanation Generation (Optional)                   │   │
+│  │  ─────────────────────────────────────────────────────────────────   │   │
+│  │  ┌─────────────────────────────────────────────────────────────┐   │   │
+│  │  │ IF Gemini API available:                                    │   │   │
+│  │  │  • Build context-aware prompt with retrieved chunks        │   │   │
+│  │  │  • Send to Gemini 1.5 Flash LLM                           │   │   │
+│  │  │  • Generate natural language explanation                   │   │   │
+│  │  │                                                             │   │   │
+│  │  │ Prompt components:                                          │   │   │
+│  │  │  - Retrieved JD chunks (RAG context)                       │   │   │
+│  │  │  - Resume section text                                     │   │   │
+│  │  │  - Instructions for analysis                               │   │   │
+│  │  │                                                             │   │   │
+│  │  │ Output: Professional explanation with:                      │   │   │
+│  │  │  - Key strengths cited from JD                             │   │   │
+│  │  │  - Main gaps identified                                    │   │   │
+│  │  │  - Recommendation (Fit / Moderate Fit / Weak Fit / Not)   │   │   │
+│  │  └─────────────────────────────────────────────────────────────┘   │   │
+│  │                                                                      │   │
+│  │  ┌─────────────────────────────────────────────────────────────┐   │   │
+│  │  │ IF API unavailable or quota exceeded:                       │   │   │
+│  │  │  • Use template-based fallback explanation                  │   │   │
+│  │  │  • Still includes retrieved context from RAG                │   │   │
+│  │  │  • Same structure, less nuanced language                    │   │   │
+│  │  └─────────────────────────────────────────────────────────────┘   │   │
+│  │                                                                      │   │
+│  └──────────────────────┬───────────────────────────────────────────────┘   │
+│                         │                                                    │
+│                    [Explanation Text]                                        │
+│                         │                                                    │
+└─────────────────────────┼──────────────────────────────────────────────────┘
+                          │
+                          ▼
+┌─────────────────────────────────────────────────────────────────────────────┐
+│                         DATA MODEL: MatchAnalysis                            │
+├─────────────────────────────────────────────────────────────────────────────┤
+│                                                                               │
+│  ┌──────────────────────────────────────────────────────────────────────┐   │
+│  │  overall_score: float          (e.g., 67.0/100)                     │   │
+│  │  matched_skills: List[str]     (e.g., [AI, Docker, Kubernetes])    │   │
+│  │  missing_skills: List[str]     (e.g., [Scala, Apache Spark])       │   │
+│  │  explanation: str              (LLM or template-generated)          │   │
+│  │  section_matches:              (Detailed retrievals per section)    │   │
+│  │    Dict[str, List[RetrievalResult]]                                │   │
+│  │                                                                      │   │
+│  │  Where RetrievalResult = {                                          │   │
+│  │    chunk: Chunk (text + metadata)                                  │   │
+│  │    similarity_score: float (0-1)                                   │   │
+│  │    resume_section: str (which section matched)                     │   │
+│  │  }                                                                   │   │
+│  │                                                                      │   │
+│  └──────────────────────┬───────────────────────────────────────────────┘   │
+│                         │                                                    │
+└─────────────────────────┼──────────────────────────────────────────────────┘
+                          │
+                          ▼
+┌─────────────────────────────────────────────────────────────────────────────┐
+│                          OUTPUT LAYER (DISPLAY)                              │
+├─────────────────────────────────────────────────────────────────────────────┤
+│                                                                               │
+│  ┌─────────────────────────────────────────────────────────────────────┐   │
+│  │  print_analysis(analysis):                                         │   │
+│  │  ─────────────────────────────────────────────────────────────────  │   │
+│  │  • Match report with score                                         │   │
+│  │  • Matched & missing skills                                        │   │
+│  │  • AI-generated explanation                                        │   │
+│  └─────────────────────────────────────────────────────────────────────┘   │
+│                                                                               │
+│  ┌─────────────────────────────────────────────────────────────────────┐   │
+│  │  print_detailed_retrievals(analysis):                              │   │
+│  │  ─────────────────────────────────────────────────────────────────  │   │
+│  │  • Per-section RAG visualization                                   │   │
+│  │  • Top-3 retrieved chunks per resume section                       │   │
+│  │  • Similarity scores                                               │   │
+│  │  • Raw JD context that system matched against                      │   │
+│  └─────────────────────────────────────────────────────────────────────┘   │
+│                                                                               │
+│         ✅ MATCH ANALYSIS REPORT                                            │
+│         ======================================================================│
+│         Moderate match (67.0/100). Found 5 matching skills.                 │
+│         Matching Skills: Kubernetes, Docker, SQL, machine learning, AI      │
+│         Section Analysis: [Detailed per-section breakdown]                  │
+│         Explanation: [Generated by LLM or template]                         │
+│         ======================================================================│
+│                                                                               │
+└─────────────────────────────────────────────────────────────────────────────┘
+
+
+═══════════════════════════════════════════════════════════════════════════════
+                              KEY DESIGN PATTERNS
+═══════════════════════════════════════════════════════════════════════════════
+
+RAG (Retrieval-Augmented Generation):
+  1. INGESTION:  JD → Chunks → Embeddings → Vector Index
+  2. RETRIEVAL:  Resume Section → Query Vector → Search Index → Top-K Chunks
+  3. GENERATION: Retrieved Context + Query → LLM → Explanation
+
+Semantic Matching:
+  • Uses embedding vectors to match semantic meaning, not just keywords
+  • "Python engineer" ≈ "Python developer" (high similarity)
+  • Avoids brittle keyword matching
+
+Error Handling & Fallbacks:
+  • No embedding model? → Mock embeddings (consistent hashes)
+  • No FAISS? → NumPy fallback for similarity
+  • No Gemini API key? → Template-based explanations
+  • API quota exceeded? → Fall back to templates automatically
+
+Explainability:
+  • Every match is traced back to specific JD chunks
+  • Users can see EXACTLY what from the JD matched their resume
+  • Similarity scores show confidence of each match
+
+═══════════════════════════════════════════════════════════════════════════════
